@@ -587,8 +587,24 @@ function openDialog(title, subtitle, body, footer = "") {
   );
   if (!modal.open) modal.showModal();
 }
+// A native picker can send Escape to its parent dialog before selecting
+// an option. Keep the draft open, but let a second Escape dismiss it.
+let escapedSelect = null;
+for (const event of ["focusin", "input"]) {
+  modal.addEventListener(event, () => {
+    escapedSelect = null;
+  });
+}
 modal.addEventListener("cancel", (ev) => {
-  if (busy) ev.preventDefault();
+  if (busy) {
+    ev.preventDefault();
+    return;
+  }
+  const active = document.activeElement;
+  if (active instanceof HTMLSelectElement && active !== escapedSelect) {
+    escapedSelect = active;
+    ev.preventDefault();
+  }
 });
 function field(label, name, value = "", type = "text", extra = "") {
   return `<div class="field"><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" type="${type}" value="${attr(value)}" ${extra}></div>`;
