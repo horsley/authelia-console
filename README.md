@@ -24,6 +24,10 @@ OIDC 临时 cookie 有效期 10 分钟；工作台会话有效期 8 小时，使
 
 ## 访问令牌与资源受众
 
+初始时长沿用 Authelia 默认设置。需要长期访问的应用可以单独勾选 `offline_access`，在“令牌有效期”选择 30 天方案。Console 为此客户端设置 720 小时的访问令牌和 1440 小时的刷新令牌。首次授权及刷新时均生效。授权码有效期、ID 令牌、登录会话、其他客户端及全局配置保持原值。
+
+编辑应用时，新勾选 `offline_access` 会补齐 `refresh_token` 授权方式。发布后客户端也需请求该范围并重新授权。客户端负责安全保存及轮换刷新令牌。切换回默认时长前如需同时停止续期，在同一次编辑中取消 `offline_access`。已有令牌不会因配置修改被改写，需要立即终止时单独撤销。Console 会保留手写的有效期方案和共享配置。
+
 在 OIDC 应用表单展开“访问令牌与资源受众”，每行填写一个完整 HTTPS 地址。例如 MCP 服务使用 `https://mcp.example.com/mcp`。填写的值对应客户端的 `audience`。回调地址另外配置。
 
 默认保留现有令牌格式。选择 JWT 的自动匹配选项后，Console 写入 `access_token_signed_response_alg: RS256`，适用于 Authelia 在运行时生成密钥 ID 的配置。也可选择已配置的 RS256 签名密钥 ID，写入 `access_token_signed_response_key_id`。选择其中一种即可。界面仅使用密钥 ID。此设置仅影响访问令牌，ID Token 的用户资料选项独立配置。

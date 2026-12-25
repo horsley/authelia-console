@@ -69,6 +69,7 @@ class AppBody(Version):
     audience: list[str] | None = Field(default=None, max_length=20)
     access_token_signed_response_alg: Literal["none", "RS256"] | None = None
     access_token_signed_response_key_id: str | None = Field(default=None, max_length=200)
+    token_lifetime: Literal["default", "30d"] | None = None
     bypass_resources: list[str] = Field(default_factory=list, max_length=50)
     bypass_methods: list[str] = Field(default_factory=list, max_length=30)
 

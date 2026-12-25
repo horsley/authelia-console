@@ -53,6 +53,69 @@ def valid_resource(uri):
         return False
 
 
+LONG_LIFETIME = {"access_token": "720h", "refresh_token": "1440h"}
+
+
+def lifetime_name(client):
+    key = hashlib.sha256(str(client["client_id"]).encode()).hexdigest()[:20]
+    return POLICY_PREFIX + "lifetime_" + key
+
+
+def lifetime_view(oidc, client):
+    name = client.get("lifespan")
+    if not name:
+        return "default"
+    profiles = oidc.get("lifespans", {}).get("custom", {})
+    if name == lifetime_name(client) and profiles.get(name) == LONG_LIFETIME:
+        return "30d"
+    return "custom"
+
+
+def drop_lifetime(oidc, client):
+    if lifetime_view(oidc, client) != "30d":
+        return
+    name = client.pop("lifespan")
+    if any(c.get("lifespan") == name for c in oidc["clients"]):
+        return
+    lifespans = oidc["lifespans"]
+    del lifespans["custom"][name]
+    if not lifespans["custom"]:
+        del lifespans["custom"]
+    if not lifespans:
+        del oidc["lifespans"]
+
+
+def update_lifetime(oidc, client, body):
+    previous = lifetime_view(oidc, client)
+    choice = body.token_lifetime
+    if choice is not None and previous == "custom":
+        raise Problem("当前客户端引用自定义有效期，请保留原配置")
+    was_offline = "offline_access" in client.get("scopes", [])
+    offline = "offline_access" in body.scopes
+    if (choice or previous) == "30d" and not offline:
+        raise Problem("30 天续期方案需要 offline_access，取消续期前请先恢复默认有效期")
+    if was_offline != offline or choice == "30d":
+        grants = list(client.get("grant_types", ["authorization_code"]))
+        if offline and "authorization_code" not in grants:
+            raise Problem("自动续期需要授权码模式")
+        if offline and "refresh_token" not in grants:
+            grants.append("refresh_token")
+        elif not offline:
+            grants = [g for g in grants if g != "refresh_token"]
+        if not grants:
+            raise Problem("不能删除最后一种授权方式")
+        client["grant_types"] = grants
+    if choice == "default":
+        drop_lifetime(oidc, client)
+    elif choice == "30d" and previous != "30d":
+        name = lifetime_name(client)
+        profiles = oidc.setdefault("lifespans", {}).setdefault("custom", {})
+        if name in profiles or any(c.get("lifespan") == name for c in oidc["clients"]):
+            raise Problem("有效期名称已被占用，请先核对已有配置")
+        profiles[name] = LONG_LIFETIME.copy()
+        client["lifespan"] = name
+
+
 def token_view(oidc, client):
     audience = client.get("audience", [])
     kid = client.get("access_token_signed_response_key_id", "")
@@ -404,6 +467,7 @@ class Store:
                             )
                         ),
                         "has_secret": bool(client.get("client_secret")),
+                        "token_lifetime": lifetime_view(oidc, client),
                         "id_token_profile": self.profile_claims_view(c, client),
                         **token_view(oidc, client),
                         "require_pkce": bool(client.get("require_pkce", False)),
@@ -605,8 +669,6 @@ class Store:
                         "pkce_challenge_method": "S256",
                         "consent_mode": "auto",
                     }
-                    if "offline_access" in body.scopes:
-                        client["grant_types"].append("refresh_token")
                     clients.append(client)
                 client["client_name"] = body.name
                 if not new and bool(client.get("public", False)) != body.public:
@@ -623,6 +685,7 @@ class Store:
                     raise Problem(
                         "Scope 必须包含 openid，且只能选择后台支持的标准 Scope"
                     )
+                update_lifetime(oidc, client, body)
                 client["scopes"] = body.scopes
                 update_token_settings(oidc, client, body)
                 if body.public:
@@ -848,6 +911,8 @@ class Store:
                     raise Problem("应用不存在", 404)
                 if len(clients) == 1:
                     raise Problem("不能删除最后一个 OIDC 客户端；请先停用登录")
+                removed = next(x for x in clients if str(x["client_id"]) == client_id)
+                drop_lifetime(oidc, removed)
                 oidc["clients"] = [
                     x for x in clients if str(x["client_id"]) != client_id
                 ]

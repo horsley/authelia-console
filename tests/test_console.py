@@ -119,6 +119,69 @@ def test_secrets_absent_from_api_state_and_preview(store):
     assert "hidden-password" not in data
 
 
+def test_extend_existing_client_and_revert_without_touching_other_profiles(store):
+    config = load_yaml(store.config_path.read_text())
+    o = config["identity_providers"]["oidc"]
+    o["lifespans"] = {"access_token": "1h", "custom": {"other": {"refresh_token": "72h"}}}
+    o["clients"][0]["grant_types"] = ["authorization_code"]
+    store.config_path.write_text(dump_yaml(config))
+    store.upsert_app(app_body(store, token_lifetime="30d", scopes=["openid", "offline_access"]))
+    d = load_yaml(store.draft()["config"])["identity_providers"]["oidc"]
+    c = d["clients"][0]
+    assert c["grant_types"] == ["authorization_code", "refresh_token"]
+    assert d["lifespans"]["custom"][c["lifespan"]] == {
+        "access_token": "720h", "refresh_token": "1440h"
+    }
+    assert store.view()["applications"][0]["token_lifetime"] == "30d"
+    store.upsert_app(app_body(store, scopes=["openid", "offline_access"]))
+    assert store.view()["applications"][0]["token_lifetime"] == "30d"
+    with pytest.raises(Problem, match="offline_access"):
+        store.upsert_app(app_body(store, scopes=["openid"]))
+    store.upsert_app(app_body(store, token_lifetime="default", scopes=["openid"]))
+    d = load_yaml(store.draft()["config"])["identity_providers"]["oidc"]
+    assert d["lifespans"] == o["lifespans"]
+    assert d["clients"][0]["grant_types"] == ["authorization_code"]
+    assert "lifespan" not in d["clients"][0]
+
+
+def test_lifetime_requires_offline_and_respects_manual_settings(store):
+    with pytest.raises(Problem, match="offline_access"):
+        store.upsert_app(app_body(store, token_lifetime="30d", scopes=["openid"]))
+    assert not store.draft()["changes"]
+    config = load_yaml(store.config_path.read_text())
+    o = config["identity_providers"]["oidc"]
+    o["lifespans"] = {"custom": {"shared": {"access_token": "15m"}}}
+    o["clients"][0]["lifespan"] = "shared"
+    store.config_path.write_text(dump_yaml(config))
+    assert store.view()["applications"][0]["token_lifetime"] == "custom"
+    store.upsert_app(app_body(store))
+    assert load_yaml(store.draft()["config"])["identity_providers"]["oidc"]["lifespans"] == o["lifespans"]
+    with pytest.raises(Problem, match="自定义"):
+        store.upsert_app(app_body(store, token_lifetime="default"))
+
+
+def test_lifetime_delete_and_shared_profile_preservation(store):
+    def add(name):
+        store.upsert_app(AppBody(
+            version=store.view()["version"], kind="oidc", creating=True,
+            name=name, client_id=name, public=True, redirect_uris=["http://127.0.0.1/cb"],
+            subjects=["user:alice"], scopes=["openid", "offline_access"], token_lifetime="30d",
+        ))
+    add("new")
+    store.delete_app("oidc:new", store.view()["version"])
+    assert "lifespans" not in load_yaml(store.draft()["config"])["identity_providers"]["oidc"]
+    add("again")
+    draft = store.draft()
+    config = load_yaml(draft["config"])
+    o = config["identity_providers"]["oidc"]
+    key = o["clients"][-1]["lifespan"]
+    o["clients"][0]["lifespan"] = key
+    draft["config"] = dump_yaml(config)
+    store.save(draft, "import")
+    store.delete_app("oidc:again", store.view()["version"])
+    assert key in load_yaml(store.draft()["config"])["identity_providers"]["oidc"]["lifespans"]["custom"]
+
+
 def test_group_membership_and_hashed_new_password(store):
     store.group("photos", ["alice"], 0)
     store.upsert_user(

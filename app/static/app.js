@@ -735,6 +735,14 @@ function tokenFields(a) {
       </select>
       <p class="help">启用 JWT 时须填写受众。密钥未显式编号时选择自动匹配，发布前请校验配置。</p>
     </div>
+    <div class="field"><label for="f-token-lifetime">令牌有效期</label>
+      ${a.token_lifetime === "custom" ? '<p class="help">使用已有的自定义时长，保存时保留原设置。</p>' : `
+      <select id="f-token-lifetime" name="token_lifetime">
+        <option value="default">使用服务端默认时长</option>
+        <option value="30d" ${a.token_lifetime === "30d" ? "selected" : ""}>30 天访问令牌，60 天刷新令牌</option>
+      </select>
+      <p class="help">30 天方案需勾选 offline_access。仅此应用生效，发布后请重新授权。续期由客户端发起。</p>`}
+    </div>
   </details>`;
 }
 
@@ -743,6 +751,8 @@ function tokenChanges(a, values) {
   const audience = lines(values.get("audience"));
   const choice = values.get("token_choice") || "";
   const changes = {};
+  const lifetime = values.get("token_lifetime");
+  if (lifetime && lifetime !== (a.token_lifetime || "default")) changes.token_lifetime = lifetime;
   if (JSON.stringify(audience) !== JSON.stringify(a.audience || [])) changes.audience = audience;
   if (choice !== tokenChoice(a)) {
     if (choice.startsWith("kid:")) changes.access_token_signed_response_key_id = choice.slice(4);
