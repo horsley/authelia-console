@@ -31,6 +31,79 @@ class Problem(Exception):
         self.message, self.status = message, status
 
 
+def signing_ids(oidc):
+    # Never serialize the signing material or its template into the API response.
+    return [
+        key["key_id"] for key in oidc.get("jwks", []) or []
+        if isinstance(key, dict) and isinstance(key.get("key_id"), str)
+        and key["key_id"] and key.get("use", "sig") == "sig"
+        and key.get("algorithm", "RS256") == "RS256"
+        and not key["key_id"].startswith("AUTHELIA_CONSOLE_TEMPLATE_")
+    ]
+
+
+def valid_resource(uri):
+    if (not isinstance(uri, str) or len(uri) > 2048 or not uri.startswith("https://")
+            or re.search(r"[\s\x00-\x1f\x7f*?#@{}\\]", uri)):
+        return False
+    try:
+        parsed = urlsplit(uri)
+        return bool(parsed.hostname and parsed.port != 0 and not parsed.netloc.endswith(":"))
+    except ValueError:
+        return False
+
+
+def token_view(oidc, client):
+    audience = client.get("audience", [])
+    kid = client.get("access_token_signed_response_key_id", "")
+    alg = client.get("access_token_signed_response_alg", "none")
+    if (not isinstance(audience, list) or not all(map(valid_resource, audience))
+            or alg not in ("none", "RS256")
+            or (kid and "access_token_signed_response_alg" in client)
+            or client.get("access_token_encrypted_response_alg", "none") != "none"
+            or (kid and kid not in signing_ids(oidc))):
+        return {"custom_access_token": True}
+    return {
+        "audience": list(audience),
+        "access_token_signed_response_alg": alg,
+        "access_token_signed_response_key_id": kid,
+    }
+
+
+def update_token_settings(oidc, client, body):
+    audiences = body.audience
+    kid = body.access_token_signed_response_key_id
+    alg = body.access_token_signed_response_alg
+    if audiences is None and kid is None and alg is None:
+        return
+    if token_view(oidc, client).get("custom_access_token"):
+        raise Problem("当前客户端使用自定义访问令牌配置，请保留原配置")
+    if audiences is not None:
+        if not all(map(valid_resource, audiences)):
+            raise Problem("受众必须是完整的 HTTPS 地址，不能包含通配符、账号、查询参数或片段")
+        if audiences:
+            client["audience"] = list(dict.fromkeys(audiences))
+        else:
+            client.pop("audience", None)
+    if kid is not None or alg is not None:
+        if kid and alg == "RS256":
+            raise Problem("请选择自动匹配或指定签名密钥，不能同时设置")
+        # Either ask Authelia to resolve its own key ID or use an explicit ID.
+        client.pop("access_token_signed_response_alg", None)
+        client.pop("access_token_signed_response_key_id", None)
+        if kid:
+            if kid not in signing_ids(oidc):
+                raise Problem("请选择已配置的 RS256 签名密钥")
+            client["access_token_signed_response_key_id"] = kid
+        elif alg == "RS256":
+            if not oidc.get("jwks"):
+                raise Problem("请先配置签名密钥")
+            client["access_token_signed_response_alg"] = alg
+    if (client.get("access_token_signed_response_key_id")
+            or client.get("access_token_signed_response_alg") == "RS256") and not client.get("audience"):
+        raise Problem("签发 JWT 访问令牌需要至少一个受众")
+
+
 def load_yaml(text):
     # Authelia evaluates Go templates BEFORE YAML. Plain YAML parsers otherwise
     # reinterpret an unquoted {{ secret ... }} as a nested mapping and corrupt it.
@@ -315,9 +388,8 @@ class Store:
                 | {g for v in users for g in v["groups"]}
             )
             apps = []
-            for client in (
-                c.get("identity_providers", {}).get("oidc", {}).get("clients", [])
-            ):
+            oidc = c.get("identity_providers", {}).get("oidc", {})
+            for client in oidc.get("clients", []):
                 apps.append(
                     {
                         "id": "oidc:" + str(client["client_id"]),
@@ -333,6 +405,7 @@ class Store:
                         ),
                         "has_secret": bool(client.get("client_secret")),
                         "id_token_profile": self.profile_claims_view(c, client),
+                        **token_view(oidc, client),
                         "require_pkce": bool(client.get("require_pkce", False)),
                         **self.policy_view(c, client),
                     }
@@ -345,6 +418,7 @@ class Store:
                 "users": users,
                 "groups": groups,
                 "applications": apps,
+                "signing_key_ids": signing_ids(oidc),
                 "version": d["version"],
                 "changes": d["changes"],
                 "conflict": fingerprint(live_config, live_users) != d["base"],
@@ -550,6 +624,7 @@ class Store:
                         "Scope 必须包含 openid，且只能选择后台支持的标准 Scope"
                     )
                 client["scopes"] = body.scopes
+                update_token_settings(oidc, client, body)
                 if body.public:
                     client["token_endpoint_auth_method"] = "none"
                     client.pop("client_secret", None)

@@ -22,6 +22,14 @@ A self-hosted administration UI for Authelia file users, groups, OIDC clients, a
 
 OIDC 临时 cookie 有效期 10 分钟；工作台会话有效期 8 小时，使用 Secure、HttpOnly 和 SameSite，写入 API 还要求 Origin/Host/CSRF 校验。身份提供方的 token 不会写入工作台会话 cookie。退出工作台不会自动退出提供方的 SSO 会话。
 
+## 访问令牌与资源受众
+
+在 OIDC 应用表单展开“访问令牌与资源受众”，每行填写一个完整 HTTPS 地址。例如 MCP 服务使用 `https://mcp.example.com/mcp`。填写的值对应客户端的 `audience`。回调地址另外配置。
+
+默认保留现有令牌格式。选择 JWT 的自动匹配选项后，Console 写入 `access_token_signed_response_alg: RS256`，适用于 Authelia 在运行时生成密钥 ID 的配置。也可选择已配置的 RS256 签名密钥 ID，写入 `access_token_signed_response_key_id`。选择其中一种即可。界面仅使用密钥 ID。此设置仅影响访问令牌，ID Token 的用户资料选项独立配置。
+
+保存后在变更预览中核对具体客户端，使用目标 Authelia 实例的配置校验再发布。已有的自定义受众或签名、加密组合超出表单支持范围时原样保留。API 省略相关字段会保留配置，提交空的受众列表及 `access_token_signed_response_alg: none` 可恢复默认格式。
+
 ## 准备 OIDC 客户端
 
 先在已有 Authelia 配置中注册机密客户端：

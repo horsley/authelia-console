@@ -695,6 +695,46 @@ function groupDialog(name) {
         },
       );
 }
+function tokenChoice(a) {
+  if (a.access_token_signed_response_key_id) return "kid:" + a.access_token_signed_response_key_id;
+  return a.access_token_signed_response_alg === "RS256" ? "auto" : "";
+}
+
+function tokenFields(a) {
+  if (a.custom_access_token)
+    return '<p class="help">该应用使用自定义访问令牌配置，保存时将原样保留。</p>';
+  const keys = state.signing_key_ids || [];
+  const selected = tokenChoice(a);
+  return `<details class="token-options" ${selected || a.audience?.length ? "open" : ""}>
+    <summary>访问令牌与资源受众</summary>
+    <div class="field"><label for="f-audience">受众地址（每行一个）</label>
+      <textarea id="f-audience" name="audience" rows="2" placeholder="https://mcp.example.com/mcp">${e((a.audience || []).join("\n"))}</textarea>
+      <p class="help">填写接收令牌的服务地址。使用 MCP 时包含完整的 /mcp 路径。</p>
+    </div>
+    <div class="field"><label for="f-token-key">访问令牌签名</label>
+      <select id="f-token-key" name="token_choice">
+        <option value="">使用默认格式</option>
+        <option value="auto" ${selected === "auto" ? "selected" : ""}>JWT · RS256 · 自动匹配密钥</option>
+        ${keys.map((id) => `<option value="kid:${attr(id)}" ${"kid:" + id === selected ? "selected" : ""}>JWT · RS256 · ${e(id)}</option>`).join("")}
+      </select>
+      <p class="help">启用 JWT 时须填写受众。密钥未显式编号时选择自动匹配，发布前请校验配置。</p>
+    </div>
+  </details>`;
+}
+
+function tokenChanges(a, values) {
+  if (a.custom_access_token || values.get("kind") === "proxy" || a.kind === "proxy") return {};
+  const audience = lines(values.get("audience"));
+  const choice = values.get("token_choice") || "";
+  const changes = {};
+  if (JSON.stringify(audience) !== JSON.stringify(a.audience || [])) changes.audience = audience;
+  if (choice !== tokenChoice(a)) {
+    if (choice.startsWith("kid:")) changes.access_token_signed_response_key_id = choice.slice(4);
+    else changes.access_token_signed_response_alg = choice === "auto" ? "RS256" : "none";
+  }
+  return changes;
+}
+
 function appDialog(a) {
   const old = !!a;
   a = {
@@ -733,7 +773,7 @@ function appDialog(a) {
         s,
       ]),
       a.scopes,
-    )}</div><div class="toggle-line"><label><input type="checkbox" name="id_token_profile" ${a.id_token_profile ? "checked" : ""} ${a.id_token_profile === null ? "disabled" : ""}>在 ID Token 中包含姓名、邮箱和用户名</label><span class="help">适配 Trilium 等直接读取 ID Token 的应用；需要 profile 和 email Scope。</span></div>${a.id_token_profile === null ? '<p class="help">现有自定义 Claims 策略会原样保留。</p>' : ""}</div><div id="proxy-fields" class="${a.kind !== "proxy" ? "hidden" : ""}"><div class="field"><label for="f-domains">应用域名（每行一个）</label><textarea name="domains" id="f-domains" placeholder="photos.example.com">${e((a.domains || []).join("\n"))}</textarea><p class="help">保存后还需将该域名的 Traefik 路由接到 ForwardAuth 中间件。新增规则优先于手工规则。</p></div><div class="field"><label for="f-bypass">公开路径豁免（正则，每行一个）</label><textarea id="f-bypass" name="bypass_resources" placeholder="^/assets/.*$&#10;^/share/.*$">${e(a.bypass_resources.join("\n"))}</textarea><p class="help">匹配的路径无需登录，其余路径仍使用下面的授权和 MFA 设置。停用应用时这些豁免也会取消。</p></div><div class="field"><label for="f-bypass-methods">豁免的 HTTP 方法</label><input id="f-bypass-methods" name="bypass_methods" value="${attr(a.bypass_methods.join(", "))}" placeholder="留空为全部方法；例如 GET, HEAD"><p class="help">若设置 GET、HEAD，其他方法不会通过这条公开路径规则放行。</p></div></div><hr class="divider"><div class="field"><label for="access">允许谁登录</label><select id="access" name="access"><option value="restricted" ${a.access === "restricted" ? "selected" : ""}>指定用户或用户组</option><option value="all" ${a.access === "all" ? "selected" : ""}>全部有效用户</option><option value="deny" ${a.access === "deny" ? "selected" : ""}>拒绝所有登录（停用）</option></select><div id="subjects" class="check-list ${a.access !== "restricted" ? "hidden" : ""}"><div class="group-heading">用户组</div>${state.groups.map((g) => `<label class="check"><input type="checkbox" name="subjects" value="group:${attr(g)}" ${a.subjects.includes("group:" + g) ? "checked" : ""}>⊞ ${e(g)}</label>`).join("") || '<p class="help">尚无用户组</p>'}<div class="group-heading">用户</div>${state.users.map((u) => `<label class="check"><input type="checkbox" name="subjects" value="user:${attr(u.username)}" ${a.subjects.includes("user:" + u.username) ? "checked" : ""}>${e(u.displayname)} <span class="mono muted">${e(u.username)}${u.disabled ? " · 已停用" : ""}</span></label>`).join("")}</div></div><div class="toggle-line"><label><input type="checkbox" name="mfa" ${a.mfa ? "checked" : ""}>要求二次验证（MFA）</label><span class="help">默认开启</span></div><div class="form-error" role="alert"></div></form>`,
+    )}</div><div class="toggle-line"><label><input type="checkbox" name="id_token_profile" ${a.id_token_profile ? "checked" : ""} ${a.id_token_profile === null ? "disabled" : ""}>在 ID Token 中包含姓名、邮箱和用户名</label><span class="help">适配 Trilium 等直接读取 ID Token 的应用；需要 profile 和 email Scope。</span></div>${a.id_token_profile === null ? '<p class="help">现有自定义 Claims 策略会原样保留。</p>' : ""}${tokenFields(a)}</div><div id="proxy-fields" class="${a.kind !== "proxy" ? "hidden" : ""}"><div class="field"><label for="f-domains">应用域名（每行一个）</label><textarea name="domains" id="f-domains" placeholder="photos.example.com">${e((a.domains || []).join("\n"))}</textarea><p class="help">保存后还需将该域名的 Traefik 路由接到 ForwardAuth 中间件。新增规则优先于手工规则。</p></div><div class="field"><label for="f-bypass">公开路径豁免（正则，每行一个）</label><textarea id="f-bypass" name="bypass_resources" placeholder="^/assets/.*$&#10;^/share/.*$">${e(a.bypass_resources.join("\n"))}</textarea><p class="help">匹配的路径无需登录，其余路径仍使用下面的授权和 MFA 设置。停用应用时这些豁免也会取消。</p></div><div class="field"><label for="f-bypass-methods">豁免的 HTTP 方法</label><input id="f-bypass-methods" name="bypass_methods" value="${attr(a.bypass_methods.join(", "))}" placeholder="留空为全部方法；例如 GET, HEAD"><p class="help">若设置 GET、HEAD，其他方法不会通过这条公开路径规则放行。</p></div></div><hr class="divider"><div class="field"><label for="access">允许谁登录</label><select id="access" name="access"><option value="restricted" ${a.access === "restricted" ? "selected" : ""}>指定用户或用户组</option><option value="all" ${a.access === "all" ? "selected" : ""}>全部有效用户</option><option value="deny" ${a.access === "deny" ? "selected" : ""}>拒绝所有登录（停用）</option></select><div id="subjects" class="check-list ${a.access !== "restricted" ? "hidden" : ""}"><div class="group-heading">用户组</div>${state.groups.map((g) => `<label class="check"><input type="checkbox" name="subjects" value="group:${attr(g)}" ${a.subjects.includes("group:" + g) ? "checked" : ""}>⊞ ${e(g)}</label>`).join("") || '<p class="help">尚无用户组</p>'}<div class="group-heading">用户</div>${state.users.map((u) => `<label class="check"><input type="checkbox" name="subjects" value="user:${attr(u.username)}" ${a.subjects.includes("user:" + u.username) ? "checked" : ""}>${e(u.displayname)} <span class="mono muted">${e(u.username)}${u.disabled ? " · 已停用" : ""}</span></label>`).join("")}</div></div><div class="toggle-line"><label><input type="checkbox" name="mfa" ${a.mfa ? "checked" : ""}>要求二次验证（MFA）</label><span class="help">默认开启</span></div><div class="form-error" role="alert"></div></form>`,
     `${old ? `<button id="delete-app" class="btn danger left">${a.kind === "proxy" ? "停用应用" : "删除应用"}</button>` : ""}<button class="btn" data-close>取消</button><button class="btn primary" form="app-form" type="submit">保存草稿</button>`,
   );
   const f = document.querySelector("#app-form");
@@ -787,6 +827,7 @@ function appDialog(a) {
     public: old ? a.public : v.has("public"),
     client_secret: v.get("client_secret") || "",
     require_pkce: v.has("require_pkce"),
+    ...tokenChanges(a, v),
     id_token_profile: a.id_token_profile === null ? null : v.has("id_token_profile"),
     access: v.get("access"),
     subjects: v.getAll("subjects"),
@@ -828,6 +869,10 @@ function connectDialog(a) {
               : "使用应用端原有 Secret；后台仅保留哈希，无法读取明文",
           ],
           ["Scopes", (a.scopes || []).join(" ")],
+          ...(a.custom_access_token
+            ? [["访问令牌", "现有自定义配置"]]
+            : [["受众", a.audience?.join("\n") || "未指定"],
+               ["访问令牌", tokenChoice(a) ? "JWT · RS256 · " + (a.access_token_signed_response_key_id || "自动匹配密钥") : "默认格式"]]),
           ["PKCE", a.require_pkce ? "必需（S256）" : "可选"],
           ["ID Token 用户资料", a.id_token_profile === null ? "现有自定义策略" : a.id_token_profile ? "已包含姓名、邮箱、用户名" : "通过 UserInfo 提供"],
           ["回调地址", a.redirect_uris.join("\n")],

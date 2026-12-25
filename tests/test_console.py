@@ -432,3 +432,105 @@ def test_custom_claims_policy_is_preserved_and_not_silently_replaced(store):
     assert load_yaml(store.draft()['config'])['identity_providers']['oidc']['clients'][0]['claims_policy']=='custom'
     with pytest.raises(Problem,match='自定义 Claims'):
         store.upsert_app(app_body(store,id_token_profile=True,scopes=['openid','profile','email']))
+
+
+def add_signing_key(store):
+    config = load_yaml(store.config_path.read_text())
+    config["identity_providers"]["oidc"]["jwks"] = [
+        {"key_id": "gateway", "algorithm": "RS256", "use": "sig", "key": "private-test-material"},
+        {"key_id": "ignore", "algorithm": "ES256", "key": "private-test-material"},
+    ]
+    store.config_path.write_text(dump_yaml(config))
+
+
+def test_mcp_resource_and_signing_round_trip(store):
+    add_signing_key(store)
+    url = "https://mcp.example.com/mcp"
+    body = AppBody(
+        version=0, kind="oidc", creating=True, name="Codex", client_id="codex",
+        public=True, redirect_uris=["http://127.0.0.1:45555/callback/test"],
+        subjects=["user:alice"], scopes=["openid"], audience=[url, url],
+        access_token_signed_response_key_id="gateway",
+    )
+    store.upsert_app(body)
+    view = store.view()
+    assert view["signing_key_ids"] == ["gateway"]
+    app = view["applications"][-1]
+    assert app["audience"] == [url]
+    assert app["access_token_signed_response_key_id"] == "gateway"
+    assert app["mfa"] and app["require_pkce"]
+    assert url in store.preview()["diff"]
+    assert "private-test-material" not in json.dumps([view, store.preview()])
+    fake_agent(store)
+    store.publish(view["version"])
+    client = load_yaml(store.config_path.read_text())["identity_providers"]["oidc"]["clients"][-1]
+    assert client["token_endpoint_auth_method"] == "none"
+    assert client["pkce_challenge_method"] == "S256"
+    assert client["audience"] == [url]
+    assert client["access_token_signed_response_key_id"] == "gateway"
+    assert "client_secret" not in client
+
+
+def test_token_preservation_and_explicit_clear(store):
+    add_signing_key(store)
+    url = "https://mcp.example.com/mcp"
+    store.upsert_app(app_body(store, audience=[url], access_token_signed_response_key_id="gateway"))
+    store.upsert_app(app_body(store))
+    app = store.view()["applications"][0]
+    assert app["audience"] == [url] and app["access_token_signed_response_key_id"] == "gateway"
+    with pytest.raises(Problem, match="受众"):
+        store.upsert_app(app_body(store, audience=[]))
+    store.upsert_app(app_body(store, audience=[], access_token_signed_response_key_id=""))
+    client = load_yaml(store.draft()["config"])["identity_providers"]["oidc"]["clients"][0]
+    assert "audience" not in client and "access_token_signed_response_key_id" not in client
+
+
+@pytest.mark.parametrize("url", ["http://app.example", "https://*.example", "https://u:p@a.test",
+    "https://a.test#fragment", "https://a.test?q=1", "https://a.test:99999", "https://a.test/{{secret}}",
+    "https://", "https://a.test/ bad", "https://[broken"])
+def test_reject_bad_resources(store, url):
+    with pytest.raises(Problem, match="受众"):
+        store.upsert_app(app_body(store, audience=[url]))
+    assert store.view()["changes"] == []
+
+
+def test_signing_requires_known_key_and_audience(store):
+    add_signing_key(store)
+    for kid in ("ignore", "unknown"):
+        with pytest.raises(Problem, match="密钥"):
+            store.upsert_app(app_body(store, access_token_signed_response_key_id=kid))
+    with pytest.raises(Problem, match="受众"):
+        store.upsert_app(app_body(store, access_token_signed_response_key_id="gateway"))
+
+
+def test_keep_advanced_access_token_settings(store):
+    config = load_yaml(store.config_path.read_text())
+    original = {"access_token_signed_response_alg": "RS256", "audience": ["urn:inventory"]}
+    config["identity_providers"]["oidc"]["clients"][0].update(original)
+    store.config_path.write_text(dump_yaml(config))
+    assert store.view()["applications"][0]["custom_access_token"]
+    store.upsert_app(app_body(store))
+    client = load_yaml(store.draft()["config"])["identity_providers"]["oidc"]["clients"][0]
+    assert original.items() <= client.items()
+    with pytest.raises(Problem, match="自定义"):
+        store.upsert_app(app_body(store, audience=[]))
+
+
+def test_auto_signing_without_explicit_provider_key_id(store):
+    config = load_yaml(store.config_path.read_text())
+    config["identity_providers"]["oidc"]["jwks"] = [{"key": "test-only-private-key"}]
+    store.config_path.write_text(dump_yaml(config))
+    store.upsert_app(app_body(store, audience=["https://mcp.example.com/mcp"],
+                              access_token_signed_response_alg="RS256"))
+    view = store.view()
+    assert view["signing_key_ids"] == []
+    assert view["applications"][0]["access_token_signed_response_alg"] == "RS256"
+    assert "test-only-private-key" not in json.dumps(view)
+    store.upsert_app(app_body(store))
+    client = load_yaml(store.draft()["config"])["identity_providers"]["oidc"]["clients"][0]
+    assert client["access_token_signed_response_alg"] == "RS256"
+    assert "access_token_signed_response_key_id" not in client
+    store.upsert_app(app_body(store, access_token_signed_response_alg="none", audience=[]))
+    client = load_yaml(store.draft()["config"])["identity_providers"]["oidc"]["clients"][0]
+    assert "access_token_signed_response_alg" not in client
+    assert "audience" not in client

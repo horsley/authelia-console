@@ -65,6 +65,10 @@ class AppBody(Version):
     mfa: bool = True
     require_pkce: bool = True
     id_token_profile: bool | None = None
+    # Omitted fields preserve existing settings, including custom profiles.
+    audience: list[str] | None = Field(default=None, max_length=20)
+    access_token_signed_response_alg: Literal["none", "RS256"] | None = None
+    access_token_signed_response_key_id: str | None = Field(default=None, max_length=200)
     bypass_resources: list[str] = Field(default_factory=list, max_length=50)
     bypass_methods: list[str] = Field(default_factory=list, max_length=30)
 

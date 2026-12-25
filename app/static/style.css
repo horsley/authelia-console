@@ -1595,3 +1595,19 @@ dialog::backdrop {
     gap: 5px;
   }
 }
+
+.token-options {
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.token-options summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.token-options[open] summary {
+  margin-bottom: 14px;
+}
